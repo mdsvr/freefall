@@ -1142,6 +1142,11 @@ class Brain:
                 if front is None or front != self._answered_in:
                     self._refocus_target = front
                     self._target_pending = False
+                # Windows: the console comes forward by itself, so the answer
+                # (typed or dictated) needs no click, which is a takeover.
+                raise_terminal = getattr(self.front_app, "raise_terminal", None)
+                if raise_terminal is not None:
+                    await asyncio.to_thread(raise_terminal)
             ok = await confirm(c, v)
         finally:
             self._answering = False

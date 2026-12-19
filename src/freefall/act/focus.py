@@ -11,11 +11,14 @@ from macOS 14 and may be declined for a process that is not an app with a
 main run loop (the CLI), so when the target is not read back in front the
 app is opened by its bundle id (`/usr/bin/open -b`) and read back again.
 
-macOS only. The frontmost app is read from LaunchServices (`lsappinfo`),
+On macOS the frontmost app is read from LaunchServices (`lsappinfo`),
 which is always current: NSWorkspace's frontmostApplication is refreshed on
-the main run loop, which the CLI does not run, so it can be stale. Other
-platforms have no reader (`make_front_app` returns None): no target is
-recorded and keyboard lines go to whichever app has focus, as before.
+the main run loop, which the CLI does not run, so it can be stale. On Windows
+it is the process that owns the foreground window, and a confirmation brings
+the console forward itself, so the answer (typed or dictated) reaches the
+prompt without a click, which would count as a takeover. Other platforms have
+no reader (`make_front_app` returns None): no target is recorded and keyboard
+lines go to whichever app has focus, as before.
 """
 
 from __future__ import annotations
@@ -141,5 +144,151 @@ def bring_to_front(
     return None
 
 
+class WindowsFrontApp:
+    """The foreground window's process, and activation by process id.
+
+    ponytail: a process is activated through its topmost visible unowned
+    window. Store apps share ApplicationFrameHost, so with two of them open
+    the other one may come forward; `bring_to_front` reads the front process
+    back, and a different window of the same host process is not detected.
+    Record window handles instead if that matters."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        self._ct, self._wt = ctypes, wintypes
+        self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        u = self._user32
+        u.GetForegroundWindow.restype = wintypes.HWND
+        u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u.IsWindowVisible.argtypes = [wintypes.HWND]
+        u.IsIconic.argtypes = [wintypes.HWND]
+        u.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        u.GetWindow.restype = wintypes.HWND
+        u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.BringWindowToTop.argtypes = [wintypes.HWND]
+        u.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        k = self._kernel32
+        k.GetConsoleWindow.restype = wintypes.HWND
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def _pid_of(self, hwnd) -> int | None:
+        pid = self._wt.DWORD()
+        self._user32.GetWindowThreadProcessId(hwnd, self._ct.byref(pid))
+        return pid.value or None
+
+    def _window_of(self, pid: int):
+        """The topmost visible top-level window without an owner (EnumWindows
+        lists top-level windows in z-order)."""
+        found = []
+        proc_t = self._ct.WINFUNCTYPE(self._wt.BOOL, self._wt.HWND, self._wt.LPARAM)
+
+        def visit(hwnd, _):
+            if (
+                self._user32.IsWindowVisible(hwnd)
+                and not self._user32.GetWindow(hwnd, 4)  # GW_OWNER
+                and self._pid_of(hwnd) == pid
+            ):
+                found.append(hwnd)
+                return False
+            return True
+
+        self._user32.EnumWindows(proc_t(visit), 0)
+        return found[0] if found else None
+
+    def _to_front(self, hwnd) -> bool:
+        """SetForegroundWindow is refused to a background process unless it
+        shares input with the foreground thread, so attach to it first."""
+        u = self._user32
+        if u.IsIconic(hwnd):
+            u.ShowWindow(hwnd, 9)  # SW_RESTORE
+        front = u.GetForegroundWindow()
+        theirs = u.GetWindowThreadProcessId(front, None) if front else 0
+        ours = self._kernel32.GetCurrentThreadId()
+        attached = bool(theirs and theirs != ours and u.AttachThreadInput(ours, theirs, True))
+        try:
+            u.BringWindowToTop(hwnd)
+            return bool(u.SetForegroundWindow(hwnd))
+        finally:
+            if attached:
+                u.AttachThreadInput(ours, theirs, False)
+
+    def front_pid(self) -> int | None:
+        try:
+            hwnd = self._user32.GetForegroundWindow()
+            return self._pid_of(hwnd) if hwnd else None
+        except Exception:
+            return None
+
+    def activate(self, pid: int) -> bool:
+        try:
+            hwnd = self._window_of(pid)
+            return hwnd is not None and self._to_front(hwnd)
+        except Exception:
+            return False
+
+    def open_app(self, pid: int) -> bool:
+        return False
+
+    def bundle_id(self, pid: int) -> str | None:
+        """The executable's file name, lower case (`notepad.exe`)."""
+        try:
+            k = self._kernel32
+            handle = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            try:
+                size = self._wt.DWORD(32768)
+                buf = self._ct.create_unicode_buffer(size.value)
+                if not k.QueryFullProcessImageNameW(handle, 0, buf, self._ct.byref(size)):
+                    return None
+            finally:
+                k.CloseHandle(handle)
+            return buf.value.rsplit("\\", 1)[-1].lower() or None
+        except Exception:
+            return None
+
+    def app_name(self, pid: int) -> str | None:
+        """The window title for a prompt: control characters dropped, at
+        most 60 characters; the executable name when it has no title."""
+        try:
+            hwnd = self._window_of(pid)
+            title = ""
+            if hwnd is not None:
+                buf = self._ct.create_unicode_buffer(256)
+                self._user32.GetWindowTextW(hwnd, buf, 256)
+                title = "".join(ch for ch in buf.value if ch.isprintable())[:60].strip()
+            return title or self.bundle_id(pid)
+        except Exception:
+            return None
+
+    def raise_terminal(self) -> bool:
+        """Bring this process's console window forward for a confirmation.
+        Windows Terminal hosts consoles in its own window, which this cannot
+        raise: run the CLI in a console window (conhost) for that."""
+        try:
+            hwnd = self._kernel32.GetConsoleWindow()
+            return bool(hwnd) and self._to_front(hwnd)
+        except Exception:
+            return False
+
+
 def make_front_app() -> FrontApp | None:
-    return MacFrontApp() if sys.platform == "darwin" else None
+    if sys.platform == "darwin":
+        return MacFrontApp()
+    if sys.platform == "win32":
+        return WindowsFrontApp()
+    return None

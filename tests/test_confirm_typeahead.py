@@ -183,3 +183,11 @@ def test_the_live_prompt_still_takes_live_typed_after_it(tty, monkeypatch):
     assert cli.main(["run", "--provider", "ollama:test", "--live", "--text", "hi"]) == 0
     reader.join(5)
     start.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("typed", "approved"), [("Yes.", True), ("y!", True), ("yes please", False), ("No.", False)])
+def test_a_dictated_yes_with_punctuation_approves(monkeypatch, typed, approved):
+    # Dictation apps (Wispr Flow) type "Yes." with a capital and a full stop.
+    monkeypatch.setattr(terminal, "discard_typeahead", lambda stream=None: None)
+    monkeypatch.setattr("builtins.input", lambda prompt="": typed)
+    assert confirm_send() is approved

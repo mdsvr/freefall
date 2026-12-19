@@ -9,12 +9,14 @@ no pointer moves and nothing is typed into a real app.
 """
 
 import asyncio
+import os
 import subprocess
+import sys
 
 import pytest
 
 from freefall.act import focus
-from freefall.act.focus import MacFrontApp, bring_to_front, make_front_app
+from freefall.act.focus import MacFrontApp, WindowsFrontApp, bring_to_front, make_front_app
 from freefall.brain import loop
 from freefall.brain.loop import TARGET_NOT_IN_FRONT, sends_keys
 from freefall.commands import parse_line
@@ -154,6 +156,30 @@ def test_a_target_that_does_not_come_back_refuses_the_line_and_types_nothing(mon
     assert any("target app is not in front" in f for f in brain.feedback)
     # A refused line stops the CLI run (the lines after it assumed it ran).
     assert ks.stopped
+
+
+class RaisingFront(FakeFront):
+    """Windows: the prompt brings the terminal forward by itself."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.raised_with: list[int] = []
+
+    def raise_terminal(self):
+        self.raised_with.append(self.front)
+        self.front = TERMINAL
+        return True
+
+
+def test_a_windows_prompt_raises_the_terminal_after_recording_the_target():
+    # No user switch: the raised terminal is where the answer is given, and the
+    # target recorded before it came forward is brought back for the keys.
+    front = RaisingFront()
+    brain, sink, ks, sent_front = cli_brain(front, switch_to=None)
+    dispatch(brain, 'type "hello"')
+    assert front.raised_with == [TARGET]
+    assert front.activated == [TARGET] and sent_front == [TARGET]
+    assert sink.sent == [('type "hello"', False)] and not ks.stopped
 
 
 def test_no_prompt_no_refocus():
@@ -846,11 +872,20 @@ def test_mac_front_pid_is_none_when_lsappinfo_fails(monkeypatch):
     assert MacFrontApp().front_pid() is None
 
 
-def test_only_macos_has_a_front_app_reader(monkeypatch):
-    monkeypatch.setattr(focus.sys, "platform", "win32")
+def test_macos_and_windows_have_a_front_app_reader(monkeypatch):
+    monkeypatch.setattr(focus.sys, "platform", "linux")
     assert make_front_app() is None
     monkeypatch.setattr(focus.sys, "platform", "darwin")
     assert isinstance(make_front_app(), MacFrontApp)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
+def test_windows_reader_names_processes_and_refuses_an_unknown_one():
+    front = make_front_app()
+    assert isinstance(front, WindowsFrontApp)
+    assert front.bundle_id(os.getpid()) == os.path.basename(sys.executable).lower()
+    assert front.activate(0x7FFFFFF0) is False  # no such process: nothing comes forward
+    assert front.open_app(os.getpid()) is False
 
 
 # ------------------------------------------------ activation fallback
