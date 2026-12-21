@@ -44,8 +44,6 @@ def test_another_process_holds_it_until_it_dies():
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
-        encoding="utf-8",
-        errors="replace",
         env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
     )
     try:

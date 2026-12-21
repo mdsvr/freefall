@@ -71,21 +71,12 @@ def _read_msiinfo(msi: Path) -> dict[str, Table]:
     exe = shutil.which("msiinfo")
     if exe is None:
         raise SystemExit("check_msi: msiinfo not found (install msitools), or run this on Windows")
-    names = subprocess.run(
-        [exe, "tables", str(msi)], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace"
-    ).stdout.split()
+    names = subprocess.run([exe, "tables", str(msi)], check=True, capture_output=True, text=True).stdout.split()
     tables: dict[str, Table] = {}
     for name in names:
         if name not in TABLES:
             continue
-        out = subprocess.run(
-            [exe, "export", str(msi), name],
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        ).stdout
+        out = subprocess.run([exe, "export", str(msi), name], check=True, capture_output=True, text=True).stdout
         # Line 1: column names; 2: column types; 3: table name and keys; then rows.
         lines = out.split("\r\n") if "\r\n" in out else out.split("\n")
         columns = lines[0].split("\t")

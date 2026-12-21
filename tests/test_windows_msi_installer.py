@@ -276,16 +276,14 @@ def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path)
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=120,
             env=None if env is None else {**os.environ, **env},
         )
         count = here / "bin/count.txt"
-        probes = int(count.read_text(encoding="utf-8").strip()) if count.exists() else 0
+        probes = int(count.read_text(encoding="ascii").strip()) if count.exists() else 0
         started = here / "started.txt"
         if started.exists():
-            assert started.read_text(encoding="utf-8").split() == ["0" * 64, "ws://127.0.0.1:8765/v1/session"]
+            assert started.read_text(encoding="ascii").split() == ["0" * 64, "ws://127.0.0.1:8765/v1/session"]
         return done.returncode, done.stdout, probes, started.exists()
 
     def stopped(result, *named):

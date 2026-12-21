@@ -46,9 +46,7 @@ def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.C
         "FREEFALL_NO_OPEN": "1",
         **extra,
     }
-    return subprocess.run(
-        ["sh", str(SCRIPT)], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120
-    )
+    return subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
 
 
 def leftovers(tmp_path: Path) -> list[Path]:
@@ -58,7 +56,7 @@ def leftovers(tmp_path: Path) -> list[Path]:
 def mounted(tmp_path: Path) -> bool:
     """Is anything still mounted under the script's temp folder? (Checks mount
     points, not `hdiutil info`: macOS may attach a new DMG on its own to scan it.)"""
-    table = subprocess.run(["mount"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    table = subprocess.run(["mount"], capture_output=True, text=True).stdout
     t = tmp_path / "t"
     return str(t) in table or str(t.resolve()) in table
 
@@ -132,9 +130,7 @@ def test_shellcheck_clean():
     sc = shutil.which("shellcheck")
     if not sc:
         pytest.skip("shellcheck not installed")
-    r = subprocess.run(
-        [sc, "-s", "sh", str(SCRIPT)], capture_output=True, text=True, encoding="utf-8", errors="replace"
-    )
+    r = subprocess.run([sc, "-s", "sh", str(SCRIPT)], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
 
 
@@ -239,7 +235,5 @@ def test_unrendered_template_refuses_to_guess_a_repo(tmp_path):
     if "{{REPO_SLUG}}" not in SCRIPT.read_text(encoding="utf-8"):
         pytest.skip("rendered copy")
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "FREEFALL_OS": "Linux"}
-    r = subprocess.run(
-        ["sh", str(SCRIPT)], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
-    )
+    r = subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode != 0 and "unrendered template" in r.stderr

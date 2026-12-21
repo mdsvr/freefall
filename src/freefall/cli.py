@@ -414,7 +414,7 @@ def _run_quiet(argv: list[str]):
     import subprocess
 
     try:
-        return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
 

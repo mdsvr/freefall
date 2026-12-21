@@ -48,15 +48,7 @@ def run(appdir, *args, os_release="", pipewire=False):
     env.pop("TEST_PIPEWIRE", None)
     if pipewire:
         env["TEST_PIPEWIRE"] = "1"
-    return subprocess.run(
-        [appdir / "AppRun", *args],
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=20,
-    )
+    return subprocess.run([appdir / "AppRun", *args], env=env, capture_output=True, text=True, timeout=20)
 
 
 @pytest.mark.parametrize(

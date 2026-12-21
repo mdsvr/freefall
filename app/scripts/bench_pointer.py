@@ -49,9 +49,7 @@ NUM = {k: re.compile(rf"{k} (\d+) ms") for k in ("step median", "max", "inferenc
 
 
 def freefall_client(*args):
-    return subprocess.run(
-        [FREEFALL_CLIENT, *args], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace"
-    ).stdout.strip()
+    return subprocess.run([FREEFALL_CLIENT, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def rect(ident):

@@ -92,8 +92,6 @@ def test_apprun_preserves_client_input_and_exit_status(appdir):
         env={**os.environ, "TEST_APPDIR": str(appdir), "TEST_EXIT": "23"},
         input="synthetic prompt\n",
         text=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=5,
     )
     assert result.returncode == 23

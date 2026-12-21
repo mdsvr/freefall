@@ -352,9 +352,7 @@ def test_cli_json_is_ascii_and_works_under_a_latin1_locale(tmp_path):
     # (Latin-1, or ASCII when the locale is not installed), and a Latin-1
     # terminal there sends Latin-1 bytes, which that decodes right.
     probe = [sys.executable, "-c", "import sys; print(sys.getfilesystemencoding())"]
-    argv_encoding = subprocess.run(
-        probe, capture_output=True, env=env, text=True, encoding="utf-8", errors="replace", timeout=60
-    ).stdout.strip()
+    argv_encoding = subprocess.run(probe, capture_output=True, env=env, text=True, timeout=60).stdout.strip()
     if argv_encoding.lower().replace("-", "") != "utf8":
         pytest.skip(f"argv is decoded as {argv_encoding} under this locale here, not as UTF-8 like the app sends it")
     cmd = [

@@ -36,8 +36,6 @@ def sign_choice(listing: str, local_exists: bool, tmp_path: Path) -> str:
         input=listing,
         capture_output=True,
         text=True,
-        encoding="utf-8",
-        errors="replace",
         cwd=tmp_path,
         env={"PATH": "/usr/bin:/bin"},
         check=True,
@@ -85,8 +83,6 @@ def test_a_bad_signing_mode_is_refused_before_anything_runs(tmp_path):
         env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path), "FREEFALL_SIGNING": "bogus"},
         capture_output=True,
         text=True,
-        encoding="utf-8",
-        errors="replace",
     )
     assert done.returncode == 2 and "FREEFALL_SIGNING must be adhoc or stable" in done.stderr
     assert not (tmp_path / "security.ran").exists()
@@ -95,9 +91,7 @@ def test_a_bad_signing_mode_is_refused_before_anything_runs(tmp_path):
 def make_dry(target: str) -> str:
     if not shutil.which("make"):
         pytest.skip("needs make")
-    return subprocess.run(
-        ["make", "-n", target], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True
-    ).stdout
+    return subprocess.run(["make", "-n", target], cwd=ROOT, capture_output=True, text=True, check=True).stdout
 
 
 def test_make_app_is_stable_and_make_app_adhoc_undoes_it():

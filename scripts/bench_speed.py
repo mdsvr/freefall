@@ -733,12 +733,7 @@ def machine() -> str:
     if sys.platform == "darwin":
         try:
             chip = subprocess.run(
-                ["sysctl", "-n", "machdep.cpu.brand_string"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5,
+                ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, timeout=5
             ).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             chip = ""

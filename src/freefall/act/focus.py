@@ -59,15 +59,7 @@ class FrontApp(Protocol):
 
 class MacFrontApp:
     def _run(self, *args: str) -> str:
-        return subprocess.run(
-            [LSAPPINFO, *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=2,
-            check=False,
-        ).stdout.strip()
+        return subprocess.run([LSAPPINFO, *args], capture_output=True, text=True, timeout=2, check=False).stdout.strip()
 
     def front_pid(self) -> int | None:
         try:
@@ -115,15 +107,7 @@ class MacFrontApp:
         if bundle is None:
             return False
         try:
-            done = subprocess.run(
-                [OPEN, "-b", bundle],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5,
-                check=False,
-            )
+            done = subprocess.run([OPEN, "-b", bundle], capture_output=True, text=True, timeout=5, check=False)
         except Exception:
             return False
         return done.returncode == 0

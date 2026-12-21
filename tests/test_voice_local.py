@@ -179,11 +179,7 @@ def spanish_voice() -> str | None:
     """Full `say` name of a Spanish voice, plain ones (Mónica, Paulina) first."""
     import re
 
-    out = (
-        subprocess.run(["say", "-v", "?"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
-        if shutil.which("say")
-        else ""
-    )
+    out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout if shutil.which("say") else ""
     names = [m.group(1) for m in (re.match(r"^(.*?)\s+es_(?:ES|MX)\s+#", ln) for ln in out.splitlines()) if m]
     return next((n for n in names if "(" not in n), names[0] if names else None)
 
