@@ -50,8 +50,10 @@ from ..safety.gate import (
     CHORD_MODIFIERS,
     FOCUS_KEYS,
     MODIFIER_KEYS,
+    UNKNOWN_FOCUS,
     SafetyGate,
     Verdict,
+    has_line_break,
     leaves_field_at,
 )
 from ..safety.acting import acting
@@ -84,6 +86,11 @@ TARGET_NOT_IN_FRONT = "target app is not in front; nothing was typed"
 # After an approved click while a refocus is due: how long to wait for the
 # app it brings forward to read back as frontmost (_retarget).
 RETARGET_WAIT_S = 0.5
+# Windows CLI focus reads (`focus_reader`): a line that just moved focus gets
+# this long to land, and two reads this far apart must agree. A read that
+# does not answer in time counts as unknown.
+FOCUS_SETTLE_S = 0.15
+FOCUS_READ_TIMEOUT_S = 1.5
 # Apps a pending click is never typed into, without asking (lower case):
 # password, authorization and Touch ID sheets, Gatekeeper and other system
 # dialogs, notification alerts. CoreServicesUIAgent's real id is
@@ -210,6 +217,8 @@ class BrainConfig:
     draw_visible: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
+    # The Windows CLI runs `open "Name"` through the shell (act/launch_win.py).
+    can_open: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -402,8 +411,14 @@ class Brain:
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
+        focus_reader: Callable[[], dict | None] | None = None,
     ):
         self.provider = provider
+        # Reads the focused text input as a gate element, None when it is not
+        # one (act/uia_focus.py); the Windows CLI sets it in live mode. A line
+        # that asks only because the focused element is unknown is checked
+        # again with it right before it runs (`_with_focus`).
+        self.focus_reader = focus_reader
         # (reason, brain time the hold was reported) while the client holds
         # screen frames, else None (server/session.py). No turn plans on, and
         # no done is judged from, a frame that arrived before the hold.
@@ -729,7 +744,7 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
+                can_open = self.cfg.can_open or (self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos")
                 how = (
                     'To launch or switch to an app write open "App Name".'
                     if can_open
@@ -1125,6 +1140,93 @@ class Brain:
         finally:
             self.gate.confirm = confirm
 
+    async def raw(self, lines):
+        """Run command lines as written, with no model: each through the
+        safety gate like a planned line (MCP act, Live act, Insert, instant
+        commands). Stops at an interrupt or a denied line."""
+        frame = self.ring.newest()
+        if not frame or not lines:
+            raise ValueError("need a frame and at least one command")
+        # The table read for this frame, as a planner turn waits for it
+        # (BrainLoop._turn): the client sends it just after the frame.
+        table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
+        if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
+            raise ValueError("invalid command batch")
+        self.task = "Direct commands"
+        # Keys an earlier act holds down turn these lines into chords, as in a turn.
+        self._planned_held = set(self.gate.held)
+        with self.acting():
+            try:
+                for i, cmd in enumerate(commands, 1):
+                    if self.elements:
+                        # The gate names what a pixel click lands on from this
+                        # table (`_plan`, then the name and dialog floors). A
+                        # direct command has no task words for the offline
+                        # decider to score, so without it a click on Send ran
+                        # as an ordinary click (public #1573). Each line reads
+                        # the table for the newest frame: an earlier line of
+                        # the batch may have opened a dialog.
+                        newest = self.ring.newest() or frame
+                        self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
+                    t = self.clock.now()
+                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+                    # A line skipped before the gate (a stop that came first) adds no timing.
+                    last = self.timings[-1].extra if self.timings else {}
+                    if self.interrupted.is_set() or last.get("verdict") == "deny" and not last.get("soft"):
+                        break
+            finally:
+                # MCP act, Live act and Insert end here, and the caller then goes
+                # back to Listening: never leave the mouse button down.
+                await self._let_go_bounded("direct commands ended")
+        return self.confirmed
+
+    async def _read_focus(self) -> dict | None:
+        """The focus reader's answer once the last focus move has had
+        FOCUS_SETTLE_S to land, only when a second read FOCUS_SETTLE_S later
+        agrees (a click may have just posted); None otherwise."""
+        wait = self._focus_moved_t + FOCUS_SETTLE_S - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        try:
+            # asyncio.timeout, not wait_for (tests/test_no_wait_for.py). A hung
+            # app can stall UI Automation; the worker thread is left to finish.
+            async with asyncio.timeout(FOCUS_READ_TIMEOUT_S):
+                first = await asyncio.to_thread(self.focus_reader)
+                if first is None:
+                    return None
+                await asyncio.sleep(FOCUS_SETTLE_S)
+                second = await asyncio.to_thread(self.focus_reader)
+        except Exception:
+            return None
+        return first if second == first else None
+
+    async def _with_focus(self, cmd: Command, verdict: Verdict, frame: Frame, plan: dict | None) -> Verdict:
+        """A typed text or a Space/Return press that asks only because nothing
+        names the focused element: read focus now, after the lines before it
+        ran, and check the line again with it as the target. A focused
+        editable text field lets spaced text run; Return still asks unless the
+        gate clears that field (a search or address field). Nothing read, a
+        Tab or other control character in the text: the verdict stands."""
+        if cmd.verb == "type":
+            if leaves_field_at(cmd.args["text"]) >= 0 or has_line_break(cmd.args["text"]):
+                return verdict
+        elif cmd.verb != "press":
+            return verdict
+        if self._refocus_due and self.front_app is not None:
+            # After a confirmation the console is in front, and the target app
+            # comes back only after this check (`_refocus`): a read now would
+            # be of a window the keys do not go to.
+            return verdict
+        el = await self._read_focus()
+        if el is None:
+            self._log("focus_read", found=False)
+            return verdict
+        context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+        again = await self.gate.assess(cmd, frame, context, allow_fast=False, **{**(plan or {}), "targets": [el]})
+        self._log("focus_read", found=True, role=el.get("role"), verdict=again.action)
+        return again
+
     async def _ask_terminal(self, confirm, c: Command, v: Verdict) -> bool:
         """One terminal confirmation (the gate's, or `_ask_to_adopt`'s). While
         it is open the keys the user types are the answer, not a takeover."""
@@ -1403,7 +1505,10 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            verdict = await assessment
+            if self.focus_reader is not None and verdict.action == "confirm" and verdict.reason == UNKNOWN_FOCUS:
+                verdict = await self._with_focus(cmd, verdict, frame, plan)
+            verdict = await self._finalize(cmd, verdict)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1798,6 +1903,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            can_open=self.cfg.can_open,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )

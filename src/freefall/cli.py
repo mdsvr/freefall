@@ -877,15 +877,18 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
-def watch_user_input(brain, executor, loop):
+def watch_user_input(brain, executor, loop, moves_ok: bool = False):
     """Connect the CLI input monitor to the brain. Returns the monitor's
     on_user_input hook: each event goes to brain.interrupt on the loop. A
     type line stops only on a takeover the brain did not ignore (not on the
     keys that answer a terminal confirmation, which the raw monitor count
-    would include)."""
+    would include). `moves_ok` (--moves-ok): a plain mouse move is not a
+    takeover; clicks, drags, scrolls and keys still are."""
     executor.user_event_count = lambda: brain.takeovers
 
     def on_user_input(kind, keycode=None, at=None):
+        if moves_ok and kind == "mouse_move":
+            return
         # `at`: when the monitor saw the key (UserInputMonitor.handle), else
         # now, on the monitor's thread. The loop may be busy and handle it
         # much later (Brain._answers_prompt).
@@ -986,6 +989,7 @@ async def _run_async(args, cfg: Config) -> int:
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
     from .act.focus import make_front_app
+    from .act.uia_focus import focused_input
 
     brain = Brain(
         provider=provider,
@@ -1003,6 +1007,9 @@ async def _run_async(args, cfg: Config) -> int:
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
+        # Windows sends no element table: spaced text and Return read the
+        # focused text field right before they run, else they ask.
+        focus_reader=focused_input if live and sys.platform == "win32" else None,
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -1013,6 +1020,7 @@ async def _run_async(args, cfg: Config) -> int:
             language=cfg.stt_language,
             dry_run=not live,
             show_events=not args.quiet,
+            can_open=sys.platform == "win32",
         ),
     )
 
@@ -1021,7 +1029,7 @@ async def _run_async(args, cfg: Config) -> int:
         from .act.interrupt import UserInputMonitor
 
         loop = asyncio.get_running_loop()
-        on_user_input = watch_user_input(brain, executor, loop)
+        on_user_input = watch_user_input(brain, executor, loop, moves_ok=getattr(args, "moves_ok", False))
         monitor = UserInputMonitor(
             killswitch,
             on_user_input=on_user_input if live else None,
@@ -1078,7 +1086,14 @@ async def _run_async(args, cfg: Config) -> int:
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
         out(f"task: {task_text}")
-        result = await brain.run(task_text)
+        if getattr(args, "context", None):
+            # Earlier requests and replies, so "now open it" or "I told you" has a referent.
+            brain.hints.append(f"Conversation before this request (latest last): {args.context}")
+        intent = await _instant_intent(task_text) if sys.platform == "win32" and not voice_task else None
+        if intent is not None:
+            result = await _run_instant(brain, ring, intent, out)
+        else:
+            result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
@@ -1122,6 +1137,54 @@ async def _run_async(args, cfg: Config) -> int:
     tasks.close()
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
+
+
+async def _instant_intent(text: str):
+    """The instant command `text` is (instant.py: open, type, scroll, press,
+    browser shortcuts), or None for the model. Windows CLI only, where
+    `open` works (act/launch_win.py). An `open` of a name the shell does not
+    know goes to the model ("open youtube" may be a website)."""
+    from . import instant
+    from .act.focus import WindowsFrontApp
+
+    front = WindowsFrontApp()
+    pid = front.front_pid()
+    intent = instant.match(text, platform="windows", app=front.bundle_id(pid) if pid else None)
+    if intent is None or intent.kind in ("click", "repeat"):
+        return None  # a click needs the pointer the CLI does not get with the request
+    if intent.kind == "open":
+        from .act.launch_win import resolve
+
+        try:
+            await asyncio.to_thread(resolve, intent.text)
+        except (ValueError, OSError):
+            return None
+    return intent
+
+
+async def _run_instant(brain, ring, intent, out):
+    """Run an instant command's lines through the safety gate, no model."""
+    from . import instant
+    from .brain.loop import RunResult
+
+    frame = ring.newest() or await ring.wait_first()
+    if frame is None:
+        return RunResult("error", error="no screen frame yet")
+    # Input since the monitor started (the user let go of the talk keys)
+    # waits for the user to be idle, as a turn does (Brain._run).
+    while brain.interrupted.is_set() and brain.user_idle and brain.user_idle() < 1.5 and not brain.killswitch.stopped:
+        await asyncio.sleep(0.1)
+    brain.interrupted.clear()
+    try:
+        lines = instant.plan(intent, frame.width, frame.height)
+        out(f"instant: {'; '.join(lines)}")
+        await brain.raw(lines)
+    except (instant.InstantError, ValueError) as exc:  # a link too long, a line the parser refuses
+        return RunResult("error", error=str(exc))
+    failed = [t for t in brain.timings if t.extra.get("error") or t.extra.get("verdict") == "deny"]
+    status = "stopped" if failed or len(brain.timings) < len(lines) else "done"
+    why = failed[0].extra.get("error") if failed else None
+    return RunResult(status, summary="; ".join(brain.confirmed), commands=len(lines), timings=brain.timings, error=why)
 
 
 async def _voice_start(args, cfg: Config, decider, brain, out):
@@ -1474,6 +1537,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
     )
     r.add_argument("--text", help="task text")
+    r.add_argument("--context", help="the conversation before this request, shown to the model (Freefall Live)")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(
@@ -1494,6 +1558,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
+    r.add_argument(
+        "--moves-ok",
+        action="store_true",
+        help="plain mouse moves by the user do not pause the agent (clicks, scrolls and keys still do)",
+    )
     r.set_defaults(func=cmd_run)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")

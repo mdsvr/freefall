@@ -1453,6 +1453,10 @@ SINGLE_LINE_ROLES = {"AXTextField", "AXSearchField", "AXComboBox", "field", "com
 # and Firefox's placeholder. Compared lowercase.
 ADDRESS_BAR_IDS = frozenset({"web_browser_address_and_search_field", "urlbar-input"})
 ADDRESS_BAR_NAMES = frozenset({"address and search bar", "search or enter address"})
+# The Windows Start search box, which the Windows CLI's focus reader
+# (act/uia_focus.py) marks with this key, True, by its process. Client tables
+# and focus reports carry text keys only (elements.py), so no app can claim it.
+START_SEARCH = "start_search"
 
 
 def presses_return(cmd: Command) -> bool:
@@ -1474,6 +1478,8 @@ def search_or_address_field(el: dict) -> bool:
         return True
     if role not in SINGLE_LINE_ROLES:
         return False
+    if el.get(START_SEARCH) is True:
+        return True
     ident = el.get("id")
     if isinstance(ident, str) and ident.strip().lower() in ADDRESS_BAR_IDS:
         return True
@@ -1715,6 +1721,9 @@ FAST_VERBS = {"el_press", "el_type"}
 # focus, the client refuses the line with this error instead of clicking or
 # typing at the element's centre, and the brain checks it the normal way.
 AX_FOCUS_FAILED = "ax_focus_failed"
+# The floor for Space, Return or spaced text when nothing names the focused
+# element; the Windows CLI reads focus and checks such a line again (Brain).
+UNKNOWN_FOCUS = "the focused element is unknown"
 # Names of fields that take credentials, payment, identity or recovery
 # details. Matched as substrings of every `readings()` copy of every name
 # (normalized, casefolded, marks stripped, lookalike letters as Latin), so a
@@ -2197,7 +2206,7 @@ class SafetyGate:
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
-                floor = "the focused element is unknown"
+                floor = UNKNOWN_FOCUS
             if not floor and presses_return(cmd):
                 # A known text field with focus is no reason to trust the
                 # score: Return in a chat composer sends, and a low score let
@@ -2214,7 +2223,7 @@ class SafetyGate:
             if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.
-                floor = "the focused element is unknown"
+                floor = UNKNOWN_FOCUS
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".

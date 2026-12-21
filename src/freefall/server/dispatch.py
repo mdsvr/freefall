@@ -12,8 +12,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
-from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -652,43 +651,6 @@ class SessionBrain(Brain):
         result = await super().run(task)
         await self.report_updates()
         return result
-
-    async def raw(self, lines):
-        frame = self.ring.newest()
-        if not frame or not lines:
-            raise ValueError("need a frame and at least one command")
-        # The table read for this frame, as a planner turn waits for it
-        # (BrainLoop._turn): the client sends it just after the frame.
-        table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
-        if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
-            raise ValueError("invalid command batch")
-        self.task = "Direct commands"
-        # Keys an earlier act holds down turn these lines into chords, as in a turn.
-        self._planned_held = set(self.gate.held)
-        with self.acting():
-            try:
-                for i, cmd in enumerate(commands, 1):
-                    if self.elements:
-                        # The gate names what a pixel click lands on from this
-                        # table (`_plan`, then the name and dialog floors). A
-                        # direct command has no task words for the offline
-                        # decider to score, so without it a click on Send ran
-                        # as an ordinary click (public #1573). Each line reads
-                        # the table for the newest frame: an earlier line of
-                        # the batch may have opened a dialog.
-                        newest = self.ring.newest() or frame
-                        self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
-                    t = self.clock.now()
-                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
-                    last = self.timings[-1].extra
-                    if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
-                        break
-            finally:
-                # MCP act, Live act and Insert end here, and the caller then goes
-                # back to Listening: never leave the mouse button down.
-                await self._let_go_bounded("direct commands ended")
-        return self.confirmed
 
     async def _release_after_stalled_move(self):
         """The move back stalled: send `release mouse` without waiting for

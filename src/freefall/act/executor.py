@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Callable
@@ -63,6 +64,22 @@ class Executor:
             res.error = "element commands need a client with an element table"
             return res
         if cmd.verb == "open" and self.live:
+            if sys.platform == "win32":
+                # The Windows shell opens it (act/launch_win.py): no clicks, no keys.
+                from .launch_win import open_target
+
+                if self.killswitch.stopped:
+                    res.error = "stopped by kill switch"
+                    return res
+                try:
+                    res.opened_kind, res.opened_app = await asyncio.to_thread(
+                        open_target, cmd.args["text"], lambda: self.killswitch.stopped
+                    )
+                    res.injected = True
+                except (ValueError, OSError) as exc:
+                    res.error = str(exc)
+                res.posted_t = self.clock.now()
+                return res
             # Opening apps and folders is done by the Freefall app client.
             res.error = "open needs the Freefall app client"
             return res

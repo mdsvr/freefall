@@ -109,6 +109,8 @@ where = ["src"]
 # tested_models.json: the providers catalog. update_keys.json: public keys that
 # sign the update manifest (design: src/freefall/update.py).
 freefall = ["tested_models.json", "update_keys.json", "model_picks.json"]
+# The Windows companion's puppy sprites (scripts/render_companion.py).
+"freefall.companion" = ["*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

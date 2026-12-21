@@ -7,6 +7,7 @@ tell agent input from real user input, like kCGEventSourceUserData on macOS.
 from __future__ import annotations
 
 import ctypes
+import math
 import time
 from ctypes import wintypes
 
@@ -33,6 +34,8 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 
 WHEEL_DELTA = 120
+
+SPI_GETWHEELSCROLLLINES = 0x0068
 
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
@@ -95,13 +98,19 @@ def _key_input(vk: int = 0, scan: int = 0, flags: int = 0) -> INPUT:
 
 
 def normalize_absolute(x: float, y: float, left: int, top: int, width: int, height: int) -> tuple[int, int]:
-    """Virtual-screen pixel -> SendInput ABSOLUTE 0..65535 coordinates."""
+    """Virtual-screen point -> SendInput ABSOLUTE 0..65535 coordinates.
+
+    Windows reads an absolute value n as pixel origin + n * span // 65536, so
+    aim at the centre of the pixel that holds the point, as the Windows client
+    does (keys.rs `absolute`; public #1316). Points beyond the virtual desktop
+    clamp to its edge pixel.
+    """
 
     def axis(value: float, origin: int, span: int) -> int:
-        if span <= 1:
+        if span <= 0:
             return 0
-        scaled = round((value - origin) * 65535 / (span - 1))
-        return max(0, min(65535, int(scaled)))
+        pixel = max(0, min(span - 1, math.floor(value) - origin))
+        return max(0, min(65535, math.ceil((pixel + 0.5) * 65536 / span - 0.5)))
 
     return axis(x, left, width), axis(y, top, height)
 
@@ -216,6 +225,14 @@ class WindowsBackend:
             metrics(SM_CYVIRTUALSCREEN),
         )
 
+    def _wheel_units_per_line(self) -> int:
+        """Wheel units that scroll one line. A notch (120) scrolls as many lines
+        as the user set in Windows, 3 by default (public #1728 assumes 3)."""
+        lines = wintypes.UINT(3)
+        self._user32.SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, ctypes.byref(lines), 0)
+        # 0 (wheel off) and 0xFFFFFFFF (a page a notch) name no line count.
+        return WHEEL_DELTA // (lines.value if 1 <= lines.value <= WHEEL_DELTA else 3)
+
     def _move_inputs(self, x: float, y: float) -> list[INPUT]:
         left, top, width, height = self._virtual_screen()
         nx, ny = normalize_absolute(x, y, left, top, width, height)
@@ -251,9 +268,9 @@ class WindowsBackend:
                 # = down (Windows wheel negative = down), horizontal positive =
                 # left (Windows HWHEEL positive = right).
                 if e.dy:
-                    inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=e.dy * WHEEL_DELTA))
+                    inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=e.dy * self._wheel_units_per_line()))
                 if e.dx:
-                    inputs.append(_mouse_input(MOUSEEVENTF_HWHEEL, data=-e.dx * WHEEL_DELTA))
+                    inputs.append(_mouse_input(MOUSEEVENTF_HWHEEL, data=-e.dx * (WHEEL_DELTA // 3)))
             self._dispatch(inputs)
             return
         if e.kind in {"key_down", "key_up"}:
